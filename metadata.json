@@ -1,0 +1,7 @@
+{
+  "name": "R5 Rumble",
+  "description": "A fun, mobile-first app for tracking R5 friendly bets with friends. Propose silly challenges, confirm outcomes, and earn bragging rights.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
