@@ -1,78 +1,100 @@
 
 import { User, Bet, AppState } from '../types';
 
-/**
- * PRODUCTION NOTE:
- * To switch to real Firebase, uncomment these imports and the 'CLOUD' section below.
- * import { initializeApp } from "firebase/app";
- * import { getFirestore, collection, addDoc, onSnapshot, query, where } from "firebase/firestore";
- */
+// PRODUCTION NOTE:
+// To switch to real Firebase, uncomment these imports and the 'CLOUD' section below.
+import { initializeApp } from "firebase/app";
+import { getFirestore, collection, addDoc, onSnapshot, query, where, doc, updateDoc, setDoc, getDocs } from "firebase/firestore";
 
-const DB_KEY = 'r5_rumble_prod_v1';
-
-// MOCK CLOUD SIMULATOR
-const getRawData = (): AppState => {
-  const saved = localStorage.getItem(DB_KEY);
-  return saved ? JSON.parse(saved) : { currentUser: null, users: [], bets: [] };
+// TODO: Replace with your actual Firebase configuration
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_AUTH_DOMAIN",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_STORAGE_BUCKET",
+  messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+  appId: "YOUR_APP_ID"
 };
 
-const saveRawData = (data: AppState) => {
-  localStorage.setItem(DB_KEY, JSON.stringify(data));
-  // CRITICAL: Manually dispatch storage event so the current tab's listener triggers.
-  // The 'storage' event natively only fires in OTHER tabs.
-  window.dispatchEvent(new Event('storage'));
-};
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const firestore = getFirestore(app);
 
 export const db = {
   /**
-   * Listens for changes. 
+   * Listens for changes.
    */
   subscribeToState: (callback: (state: AppState) => void) => {
-    const handleUpdate = () => callback(getRawData());
-    window.addEventListener('storage', handleUpdate);
-    // Initial load
-    callback(getRawData());
-    return () => window.removeEventListener('storage', handleUpdate);
+    const betsRef = collection(firestore, "bets");
+    const usersRef = collection(firestore, "users");
+
+    const unsubscribeBets = onSnapshot(betsRef, (snapshot) => {
+      const bets = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Bet[];
+      // Not the most efficient, but it works for this example
+      db.getState().then(state => callback({ ...state, bets }));
+    });
+
+    const unsubscribeUsers = onSnapshot(usersRef, (snapshot) => {
+      const users = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as User[];
+      db.getState().then(state => callback({ ...state, users }));
+    });
+
+    return () => {
+      unsubscribeBets();
+      unsubscribeUsers();
+    };
+  },
+
+  getState: async (): Promise<AppState> => {
+    const betsRef = collection(firestore, "bets");
+    const usersRef = collection(firestore, "users");
+
+    const [betsSnap, usersSnap] = await Promise.all([
+      getDocs(betsRef),
+      getDocs(usersRef)
+    ]);
+
+    const bets = betsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Bet[];
+    const users = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as User[];
+
+    // In a real app, you'd have a more robust way of managing the current user
+    const currentUser = users[0] || null;
+
+    return { bets, users, currentUser };
   },
 
   registerUser: async (name: string, phone: string): Promise<User> => {
-    await new Promise(r => setTimeout(r, 800)); // Simulate Cloud Latency
-    
+    const newUserRef = doc(collection(firestore, "users"));
     const user: User = {
-      id: `u_${Math.random().toString(36).substr(2, 9)}`,
+      id: newUserRef.id,
       name,
       phone,
       avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${name}`,
       balance: 0,
       wins: 0
     };
-    
-    const data = getRawData();
-    data.currentUser = user;
-    saveRawData(data);
+    await setDoc(newUserRef, user);
     return user;
   },
 
   addFriend: async (name: string, phone: string): Promise<User> => {
-    await new Promise(r => setTimeout(r, 600));
+    const newFriendRef = doc(collection(firestore, "users"));
     const friend: User = {
-      id: `f_${Math.random().toString(36).substr(2, 9)}`,
+      id: newFriendRef.id,
       name,
       phone,
       avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${name}`,
       balance: 0,
       wins: 0
     };
-    const data = getRawData();
-    data.users.push(friend);
-    saveRawData(data);
+    await setDoc(newFriendRef, friend);
     return friend;
   },
 
   createBet: async (description: string, creatorId: string, opponentId: string): Promise<Bet> => {
-    await new Promise(r => setTimeout(r, 400));
+    const newBetRef = doc(collection(firestore, "bets"));
     const newBet: Bet = {
-      id: `bet_${Math.random().toString(36).substr(2, 9)}`,
+      id: newBetRef.id,
       description,
       creatorId,
       opponentId,
@@ -80,52 +102,18 @@ export const db = {
       createdAt: Date.now(),
       amount: 5,
     };
-    const data = getRawData();
-    data.bets.unshift(newBet);
-    saveRawData(data);
+    await setDoc(newBetRef, newBet);
     return newBet;
   },
 
   updateBet: async (betId: string, updates: Partial<Bet>): Promise<void> => {
-    await new Promise(r => setTimeout(r, 300));
-    const data = getRawData();
-    const betIndex = data.bets.findIndex(b => b.id === betId);
-    if (betIndex === -1) return;
-
-    const oldBet = data.bets[betIndex];
-    const newBet = { ...oldBet, ...updates };
-    data.bets[betIndex] = newBet;
-
-    // Handle Balance Ledger
-    if (newBet.status === 'completed' && newBet.winnerId && oldBet.status !== 'completed') {
-      const winnerId = newBet.winnerId;
-      const loserId = winnerId === newBet.creatorId ? newBet.opponentId : newBet.creatorId;
-
-      if (data.currentUser) {
-        if (data.currentUser.id === winnerId) {
-          data.currentUser.balance += 5;
-          data.currentUser.wins = (data.currentUser.wins || 0) + 1;
-        } else if (data.currentUser.id === loserId) {
-          data.currentUser.balance -= 5;
-        }
-      }
-
-      const friendIndex = data.users.findIndex(u => u.id === (data.currentUser?.id === winnerId ? loserId : winnerId));
-      if (friendIndex !== -1) {
-        if (data.users[friendIndex].id === winnerId) {
-          data.users[friendIndex].balance += 5;
-          data.users[friendIndex].wins = (data.users[friendIndex].wins || 0) + 1;
-        } else {
-          data.users[friendIndex].balance -= 5;
-        }
-      }
-    }
-    
-    saveRawData(data);
+    const betRef = doc(firestore, "bets", betId);
+    await updateDoc(betRef, updates);
   },
 
-  clearAll: () => {
-    localStorage.removeItem(DB_KEY);
-    window.location.reload();
+  clearAll: async () => {
+    // This is a dangerous operation in a real app.
+    // For this example, we'll just log a warning.
+    console.warn("Clearing the entire database is not supported in production.");
   }
 };
